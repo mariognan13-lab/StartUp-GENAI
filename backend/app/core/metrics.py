@@ -17,6 +17,7 @@ import os
 import threading
 import time
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from prometheus_client import (
@@ -252,6 +253,23 @@ AI_RATE_LIMIT_ERRORS_TOTAL = Counter(
     registry=METRICS_REGISTRY,
 )
 
+# User analytics metrics (strictly aggregate — never expose PII labels)
+STARTUPGEN_TOTAL_USERS = Gauge(
+    "startupgen_total_users",
+    "Total number of registered users.",
+    registry=METRICS_REGISTRY,
+)
+STARTUPGEN_USER_REGISTRATIONS_TOTAL = Counter(
+    "startupgen_user_registrations",
+    "Total number of successful new user registrations.",
+    registry=METRICS_REGISTRY,
+)
+STARTUPGEN_ACTIVE_USERS_24H = Gauge(
+    "startupgen_active_users_24h",
+    "Users who logged in or registered within the last 24 hours.",
+    registry=METRICS_REGISTRY,
+)
+
 
 # ---------------------------------------------------------------------------
 # Normalization helpers
@@ -322,6 +340,11 @@ def normalize_ai_outcome(outcome: str | None) -> str:
 _state_lock = threading.Lock()
 _mongodb_connected_value: int = 0
 _in_flight_by_method: dict[str, int] = {}
+_total_users_value: int = 0
+_active_users_24h_value: int = 0
+_user_metrics_last_refresh: float = 0.0
+_user_metrics_last_error_log: float = 0.0
+_USER_METRICS_REFRESH_INTERVAL_SECONDS = 60.0
 
 # Optional OTel instrument handles (populated when OTLP exporter starts)
 _otel_lock = threading.Lock()
@@ -596,6 +619,83 @@ def record_ai_rate_limit(
         )
     except Exception:
         pass
+
+
+def record_user_registration() -> None:
+    """Increment successful user registration counter and cached total gauge."""
+    try:
+        STARTUPGEN_USER_REGISTRATIONS_TOTAL.inc()
+        STARTUPGEN_TOTAL_USERS.inc()
+        with _state_lock:
+            global _total_users_value
+            _total_users_value += 1
+        _safe_otel_record("startupgen_user_registrations_total", "add", 1, {})
+    except Exception:
+        pass
+
+
+def refresh_user_metrics(
+    *,
+    force: bool = False,
+    min_interval_seconds: float = _USER_METRICS_REFRESH_INTERVAL_SECONDS,
+) -> bool:
+    """Refresh aggregate user gauges from MongoDB using a TTL cache.
+
+    Never queries on every /metrics scrape and never raises on DB errors.
+    """
+    global _user_metrics_last_refresh, _user_metrics_last_error_log
+    global _total_users_value, _active_users_24h_value
+
+    now_mono = time.monotonic()
+    with _state_lock:
+        if (
+            not force
+            and _user_metrics_last_refresh > 0.0
+            and (now_mono - _user_metrics_last_refresh) < min_interval_seconds
+        ):
+            return False
+
+    try:
+        from app.database.mongodb import get_collection
+
+        users_collection = get_collection("users")
+        total_users = int(users_collection.count_documents({}))
+        cutoff = datetime.now(UTC) - timedelta(hours=24)
+        active_users_24h = int(
+            users_collection.count_documents(
+                {
+                    "$or": [
+                        {"last_login_at": {"$gte": cutoff}},
+                        {"created_at": {"$gte": cutoff}},
+                    ]
+                }
+            )
+        )
+    except Exception as exc:
+        with _state_lock:
+            if (
+                _user_metrics_last_error_log == 0.0
+                or (now_mono - _user_metrics_last_error_log) >= _LOG_THROTTLE_SECONDS
+            ):
+                _user_metrics_last_error_log = now_mono
+                logger.warning(
+                    "Unable to refresh user metrics from MongoDB (error_type=%s).",
+                    type(exc).__name__,
+                )
+        return False
+
+    total_users = max(0, total_users)
+    active_users_24h = max(0, active_users_24h)
+    try:
+        STARTUPGEN_TOTAL_USERS.set(total_users)
+        STARTUPGEN_ACTIVE_USERS_24H.set(active_users_24h)
+        with _state_lock:
+            _total_users_value = total_users
+            _active_users_24h_value = active_users_24h
+            _user_metrics_last_refresh = now_mono
+    except Exception:
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -942,6 +1042,13 @@ def start_otlp_exporter(
                     unit="1",
                 )
             )
+            _otel_instruments["startupgen_user_registrations_total"] = (
+                meter.create_counter(
+                    name="startupgen_user_registrations_total",
+                    description="Total number of successful new user registrations.",
+                    unit="1",
+                )
+            )
 
             def _observe_in_flight(_options: Any) -> Sequence[Any]:
                 with _state_lock:
@@ -954,6 +1061,18 @@ def start_otlp_exporter(
             def _observe_mongo_connected(_options: Any) -> Sequence[Any]:
                 with _state_lock:
                     val = _mongodb_connected_value
+                return [Observation(val)]
+
+            def _observe_total_users(_options: Any) -> Sequence[Any]:
+                refresh_user_metrics()
+                with _state_lock:
+                    val = _total_users_value
+                return [Observation(val)]
+
+            def _observe_active_users_24h(_options: Any) -> Sequence[Any]:
+                refresh_user_metrics()
+                with _state_lock:
+                    val = _active_users_24h_value
                 return [Observation(val)]
 
             def _observe_cpu(_options: Any) -> Sequence[Any]:
@@ -974,6 +1093,18 @@ def start_otlp_exporter(
                 name="mongodb_connected",
                 callbacks=[_observe_mongo_connected],
                 description="MongoDB connection availability (1=connected, 0=unavailable).",
+                unit="1",
+            )
+            meter.create_observable_gauge(
+                name="startupgen_total_users",
+                callbacks=[_observe_total_users],
+                description="Total number of registered users.",
+                unit="1",
+            )
+            meter.create_observable_gauge(
+                name="startupgen_active_users_24h",
+                callbacks=[_observe_active_users_24h],
+                description="Users who logged in or registered within the last 24 hours.",
                 unit="1",
             )
             meter.create_observable_counter(

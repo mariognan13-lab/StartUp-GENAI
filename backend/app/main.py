@@ -29,6 +29,7 @@ from app.core.metrics import (
     inc_http_in_flight,
     record_http_exception,
     record_http_request,
+    refresh_user_metrics,
     render_prometheus_metrics,
     set_mongodb_connected,
     start_otlp_exporter,
@@ -65,6 +66,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     )
     set_mongodb_connected(connected)
     if connected:
+        refresh_user_metrics(force=True)
         logger.info("Application started with MongoDB connected.")
     else:
         logger.warning(
@@ -192,6 +194,7 @@ def create_app() -> FastAPI:
                     headers={"WWW-Authenticate": "Bearer"},
                 )
 
+        refresh_user_metrics()
         payload, content_type = render_prometheus_metrics()
         return Response(content=payload, media_type=content_type)
 

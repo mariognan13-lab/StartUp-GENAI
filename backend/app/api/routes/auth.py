@@ -1,9 +1,11 @@
+import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from app.api.deps import get_current_user, rate_limit_auth, serialize_user
+from app.core.metrics import record_user_registration
 from app.core.security import (
     AuthConfigurationError,
     create_access_token,
@@ -20,6 +22,7 @@ from app.schemas.auth import (
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+logger = logging.getLogger("startupgen.auth")
 
 
 @router.post(
@@ -57,6 +60,7 @@ def register_user(payload: RegisterRequest) -> UserPublicResponse:
         ) from exc
 
     user_doc["_id"] = result.inserted_id
+    record_user_registration()
     return serialize_user(user_doc)
 
 
@@ -112,6 +116,18 @@ def login_user(payload: LoginRequest) -> TokenResponse:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Authentication service is not configured.",
         ) from exc
+
+    # Best-effort activity timestamp update for 24h active-user metrics.
+    try:
+        users_collection.update_one(
+            {"_id": user_doc["_id"]},
+            {"$set": {"last_login_at": datetime.now(UTC)}},
+        )
+    except Exception as exc:
+        logger.warning(
+            "Failed to update last_login_at (error_type=%s).",
+            type(exc).__name__,
+        )
 
     return TokenResponse(
         access_token=access_token,

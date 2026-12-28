@@ -35,56 +35,64 @@
       "collapsed": false,
       "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
       "id": 100,
-      "title": "Application Health & Traffic",
+      "title": "API Monitoring",
       "type": "row"
     },
     {
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "Cumulative total of HTTP requests handled by FastAPI (excluding /metrics scrapes).",
       "fieldConfig": {
         "defaults": {
-          "mappings": [
-            {
-              "options": {
-                "0": { "color": "red", "index": 0, "text": "DISCONNECTED" },
-                "1": { "color": "green", "index": 1, "text": "CONNECTED" }
-              },
-              "type": "value"
-            }
-          ],
+          "color": { "mode": "thresholds" },
+          "decimals": 0,
           "thresholds": {
             "mode": "absolute",
             "steps": [
-              { "color": "red", "value": null },
+              { "color": "blue", "value": null },
               { "color": "green", "value": 1 }
             ]
-          }
+          },
+          "unit": "short"
         },
         "overrides": []
       },
       "gridPos": { "h": 4, "w": 6, "x": 0, "y": 1 },
-      "id": 1,
+      "id": 15,
       "options": {
-        "colorMode": "background",
-        "graphMode": "none",
-        "justifyMode": "center",
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
         "orientation": "auto",
         "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
         "textMode": "auto"
       },
       "targets": [
         {
-          "expr": "mongodb_connected",
-          "legendFormat": "MongoDB",
+          "expr": "sum(http_requests_total) or vector(0)",
+          "legendFormat": "Total Requests",
           "refId": "A"
         }
       ],
-      "title": "MongoDB Status",
+      "title": "Total HTTP Requests",
       "type": "stat"
     },
     {
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "Number of HTTP requests currently being processed.",
       "fieldConfig": {
-        "defaults": { "unit": "short", "decimals": 0 },
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 10 },
+              { "color": "red", "value": 25 }
+            ]
+          },
+          "unit": "short"
+        },
         "overrides": []
       },
       "gridPos": { "h": 4, "w": 6, "x": 6, "y": 1 },
@@ -92,7 +100,10 @@
       "options": {
         "colorMode": "value",
         "graphMode": "area",
-        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto"
       },
       "targets": [
         {
@@ -106,8 +117,17 @@
     },
     {
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "Average HTTP requests per second over the last 5 minutes.",
       "fieldConfig": {
-        "defaults": { "unit": "reqps", "decimals": 2 },
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{ "color": "green", "value": null }]
+          },
+          "unit": "reqps"
+        },
         "overrides": []
       },
       "gridPos": { "h": 4, "w": 6, "x": 12, "y": 1 },
@@ -115,7 +135,10 @@
       "options": {
         "colorMode": "value",
         "graphMode": "area",
-        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto"
       },
       "targets": [
         {
@@ -129,9 +152,10 @@
     },
     {
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "Share of HTTP requests returning 5xx status codes over the last 5 minutes.",
       "fieldConfig": {
         "defaults": {
-          "unit": "percentunit",
+          "color": { "mode": "thresholds" },
           "decimals": 2,
           "thresholds": {
             "mode": "absolute",
@@ -140,7 +164,8 @@
               { "color": "yellow", "value": 0.01 },
               { "color": "red", "value": 0.05 }
             ]
-          }
+          },
+          "unit": "percentunit"
         },
         "overrides": []
       },
@@ -149,7 +174,10 @@
       "options": {
         "colorMode": "value",
         "graphMode": "area",
-        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto"
       },
       "targets": [
         {
@@ -163,8 +191,12 @@
     },
     {
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "HTTP request rate grouped by HTTP method and response status code.",
       "fieldConfig": {
-        "defaults": { "unit": "reqps" },
+        "defaults": {
+          "custom": { "fillOpacity": 12, "lineWidth": 2, "showPoints": "auto" },
+          "unit": "reqps"
+        },
         "overrides": []
       },
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 5 },
@@ -185,8 +217,12 @@
     },
     {
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "HTTP request duration percentiles (p50, p95, p99) from http_request_duration_seconds_bucket.",
       "fieldConfig": {
-        "defaults": { "unit": "s" },
+        "defaults": {
+          "custom": { "fillOpacity": 10, "lineWidth": 2, "showPoints": "auto" },
+          "unit": "s"
+        },
         "overrides": []
       },
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 5 },
@@ -212,16 +248,20 @@
           "refId": "C"
         }
       ],
-      "title": "API Response Latency (p50 / p95 / p99)",
+      "title": "HTTP Request Duration (p50 / p95 / p99)",
       "type": "timeseries"
     },
     {
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "Rate of HTTP 4xx/5xx responses and unhandled exceptions grouped by exception_type.",
       "fieldConfig": {
-        "defaults": { "unit": "ops" },
+        "defaults": {
+          "custom": { "fillOpacity": 12, "lineWidth": 2, "showPoints": "auto" },
+          "unit": "ops"
+        },
         "overrides": []
       },
-      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 13 },
+      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 13 },
       "id": 7,
       "options": {
         "legend": { "displayMode": "list", "placement": "bottom" },
@@ -243,13 +283,102 @@
       "type": "timeseries"
     },
     {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 20 },
+      "id": 103,
+      "title": "Database Monitoring",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "Live MongoDB connectivity reported by the backend (1 = connected, 0 = unavailable).",
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "options": {
+                "0": { "color": "red", "index": 0, "text": "DISCONNECTED" },
+                "1": { "color": "green", "index": 1, "text": "CONNECTED" }
+              },
+              "type": "value"
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "green", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 21 },
+      "id": 1,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "expr": "mongodb_connected",
+          "legendFormat": "MongoDB",
+          "refId": "A"
+        }
+      ],
+      "title": "MongoDB Connection Status",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "Cumulative total of MongoDB commands observed via PyMongo CommandListener.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{ "color": "blue", "value": null }]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 25 },
+      "id": 16,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "expr": "sum(mongodb_commands_total) or vector(0)",
+          "legendFormat": "Total Commands",
+          "refId": "A"
+        }
+      ],
+      "title": "Total MongoDB Operations",
+      "type": "stat"
+    },
+    {
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "description": "Rate of MongoDB commands grouped by command name and outcome (ok/error).",
       "fieldConfig": {
-        "defaults": { "unit": "ops" },
+        "defaults": {
+          "custom": { "fillOpacity": 12, "lineWidth": 2, "showPoints": "auto" },
+          "unit": "ops"
+        },
         "overrides": []
       },
-      "gridPos": { "h": 7, "w": 6, "x": 12, "y": 13 },
+      "gridPos": { "h": 8, "w": 9, "x": 6, "y": 21 },
       "id": 8,
       "options": {
         "legend": { "displayMode": "list", "placement": "bottom" },
@@ -262,17 +391,20 @@
           "refId": "A"
         }
       ],
-      "title": "MongoDB Commands & Failures",
+      "title": "MongoDB Operations & Failures",
       "type": "timeseries"
     },
     {
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "description": "MongoDB command duration percentiles (p50 and p95) computed from mongodb_command_duration_seconds_bucket.",
       "fieldConfig": {
-        "defaults": { "unit": "s" },
+        "defaults": {
+          "custom": { "fillOpacity": 10, "lineWidth": 2, "showPoints": "auto" },
+          "unit": "s"
+        },
         "overrides": []
       },
-      "gridPos": { "h": 7, "w": 6, "x": 18, "y": 13 },
+      "gridPos": { "h": 8, "w": 9, "x": 15, "y": 21 },
       "id": 14,
       "options": {
         "legend": { "displayMode": "list", "placement": "bottom" },
@@ -295,18 +427,96 @@
     },
     {
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 20 },
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 29 },
       "id": 101,
-      "title": "AI Service Performance",
+      "title": "AI Monitoring",
       "type": "row"
     },
     {
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "Cumulative total of AI generation requests across all workflows.",
       "fieldConfig": {
-        "defaults": { "unit": "ops" },
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{ "color": "purple", "value": null }]
+          },
+          "unit": "short"
+        },
         "overrides": []
       },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 21 },
+      "gridPos": { "h": 4, "w": 12, "x": 0, "y": 30 },
+      "id": 17,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "expr": "sum(ai_requests_total) or vector(0)",
+          "legendFormat": "AI Requests",
+          "refId": "A"
+        }
+      ],
+      "title": "AI Request Count",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "Cumulative total of AI provider retry attempts triggered on transient errors (429/5xx).",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 1 },
+              { "color": "red", "value": 10 }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 4, "w": 12, "x": 12, "y": 30 },
+      "id": 18,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "expr": "sum(ai_retries_total) or vector(0)",
+          "legendFormat": "AI Retries",
+          "refId": "A"
+        }
+      ],
+      "title": "AI Retry Count",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "AI request rate grouped by workflow operation and outcome.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "fillOpacity": 12, "lineWidth": 2, "showPoints": "auto" },
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 34 },
       "id": 9,
       "options": {
         "legend": { "displayMode": "list", "placement": "bottom" },
@@ -324,11 +534,15 @@
     },
     {
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "AI generation request duration percentiles (p50 and p95) by workflow operation.",
       "fieldConfig": {
-        "defaults": { "unit": "s" },
+        "defaults": {
+          "custom": { "fillOpacity": 10, "lineWidth": 2, "showPoints": "auto" },
+          "unit": "s"
+        },
         "overrides": []
       },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 21 },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 34 },
       "id": 10,
       "options": {
         "legend": { "displayMode": "list", "placement": "bottom" },
@@ -346,16 +560,20 @@
           "refId": "B"
         }
       ],
-      "title": "AI Response Latency (p50 / p95)",
+      "title": "AI Request Duration (p50 / p95)",
       "type": "timeseries"
     },
     {
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "AI provider HTTP 429 rate-limit errors and retries over the last 15 minutes.",
       "fieldConfig": {
-        "defaults": { "unit": "short" },
+        "defaults": {
+          "custom": { "fillOpacity": 12, "lineWidth": 2, "showPoints": "auto" },
+          "unit": "short"
+        },
         "overrides": []
       },
-      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 29 },
+      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 42 },
       "id": 11,
       "options": {
         "legend": { "displayMode": "list", "placement": "bottom" },
@@ -378,18 +596,85 @@
     },
     {
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 36 },
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 49 },
       "id": 102,
-      "title": "Process Resources",
+      "title": "System Resources",
       "type": "row"
     },
     {
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "Current resident memory usage relative to the 512 MB Render Free Tier limit.",
       "fieldConfig": {
-        "defaults": { "unit": "percentunit" },
+        "defaults": {
+          "max": 536870912,
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 367001600 },
+              { "color": "red", "value": 461373440 }
+            ]
+          },
+          "unit": "bytes"
+        },
         "overrides": []
       },
-      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 37 },
+      "gridPos": { "h": 7, "w": 6, "x": 0, "y": 50 },
+      "id": 19,
+      "options": {
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true
+      },
+      "targets": [
+        {
+          "expr": "process_resident_memory_bytes",
+          "legendFormat": "RSS Memory",
+          "refId": "A"
+        }
+      ],
+      "title": "Backend Memory Usage (512 MB Limit)",
+      "type": "gauge"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "Resident memory usage (RSS) of the FastAPI backend process over time.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "fillOpacity": 12, "lineWidth": 2, "showPoints": "auto" },
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 7, "w": 9, "x": 6, "y": 50 },
+      "id": 13,
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom" },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "expr": "process_resident_memory_bytes",
+          "legendFormat": "RSS Memory",
+          "refId": "A"
+        }
+      ],
+      "title": "Backend Memory Usage (RSS)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "CPU time consumed per second by the FastAPI backend process.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "fillOpacity": 12, "lineWidth": 2, "showPoints": "auto" },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 7, "w": 9, "x": 15, "y": 50 },
       "id": 12,
       "options": {
         "legend": { "displayMode": "list", "placement": "bottom" },
@@ -406,30 +691,130 @@
       "type": "timeseries"
     },
     {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 57 },
+      "id": 104,
+      "title": "User Monitoring",
+      "type": "row"
+    },
+    {
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "Total number of registered users in MongoDB (cached aggregate metric; no PII exposed).",
       "fieldConfig": {
-        "defaults": { "unit": "bytes" },
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "blue", "value": null },
+              { "color": "green", "value": 1 }
+            ]
+          },
+          "unit": "short"
+        },
         "overrides": []
       },
-      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 37 },
-      "id": 13,
+      "gridPos": { "h": 5, "w": 8, "x": 0, "y": 58 },
+      "id": 20,
       "options": {
-        "legend": { "displayMode": "list", "placement": "bottom" },
-        "tooltip": { "mode": "multi" }
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto"
       },
       "targets": [
         {
-          "expr": "process_resident_memory_bytes",
-          "legendFormat": "RSS Memory",
+          "expr": "startupgen_total_users",
+          "legendFormat": "Total Users",
           "refId": "A"
         }
       ],
-      "title": "Process Resident Memory (RSS)",
-      "type": "timeseries"
+      "title": "Total Registered Users",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "Successful new user registrations over the selected dashboard time range ($__range).",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "blue", "value": null },
+              { "color": "green", "value": 1 }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 5, "w": 8, "x": 8, "y": 58 },
+      "id": 21,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "expr": "sum(increase(startupgen_user_registrations_total[$__range])) or vector(0)",
+          "legendFormat": "New Registrations ($__range)",
+          "refId": "A"
+        }
+      ],
+      "title": "New User Registrations ($__range)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "description": "Users who logged in within the last 24 hours or registered within the last 24 hours (based on last_login_at or created_at).",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "blue", "value": null },
+              { "color": "green", "value": 1 }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 5, "w": 8, "x": 16, "y": 58 },
+      "id": 22,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "expr": "startupgen_active_users_24h",
+          "legendFormat": "Active Users (24h)",
+          "refId": "A"
+        }
+      ],
+      "title": "Active Users (24h)",
+      "type": "stat"
     }
   ],
   "refresh": "30s",
   "schemaVersion": 39,
+  "style": "dark",
   "tags": ["startupgen-ai", "fastapi", "prometheus", "mongodb", "ai"],
   "templating": {
     "list": [
@@ -452,5 +837,5 @@
   "timezone": "browser",
   "title": "StartupGen AI — Backend Observability",
   "uid": "startupgen-ai-backend",
-  "version": 1
+  "version": 3
 }

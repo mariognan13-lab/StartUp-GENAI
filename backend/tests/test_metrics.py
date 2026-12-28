@@ -459,3 +459,134 @@ def test_normalizers():
     assert normalize_mongodb_collection("secret_collection") == "other"
     assert normalize_ai_operation("pitch_deck") == "pitch_deck"
     assert normalize_ai_operation("unknown_op") == "structured_json"
+
+
+def test_user_metrics_refresh_cache_and_failure_safety():
+    from app.core.metrics import (
+        STARTUPGEN_ACTIVE_USERS_24H,
+        STARTUPGEN_TOTAL_USERS,
+        refresh_user_metrics,
+    )
+
+    fake_col = MagicMock()
+    fake_col.count_documents.side_effect = [12, 5]
+
+    with patch("app.database.mongodb.get_collection", return_value=fake_col):
+        assert refresh_user_metrics(force=True) is True
+        assert STARTUPGEN_TOTAL_USERS._value.get() == 12.0
+        assert STARTUPGEN_ACTIVE_USERS_24H._value.get() == 5.0
+        assert fake_col.count_documents.call_count == 2
+
+        # Cached call within min_interval_seconds should NOT query MongoDB again
+        assert refresh_user_metrics(force=False, min_interval_seconds=60.0) is False
+        assert fake_col.count_documents.call_count == 2
+
+    # Database failure must not raise and must preserve previous gauge values
+    with patch("app.database.mongodb.get_collection", side_effect=RuntimeError("db down")):
+        assert refresh_user_metrics(force=True) is False
+        assert STARTUPGEN_TOTAL_USERS._value.get() == 12.0
+        assert STARTUPGEN_ACTIVE_USERS_24H._value.get() == 5.0
+
+    # Verify aggregate-only output (no PII labels)
+    text = _get_metric_text()
+    assert "startupgen_total_users 12.0" in text
+    assert "startupgen_active_users_24h 5.0" in text
+    assert "startupgen_user_registrations_total" in text
+
+
+def test_user_registration_metric_only_on_success(client_with_token):
+    from bson import ObjectId
+    from pymongo.errors import DuplicateKeyError
+    from app.core.metrics import STARTUPGEN_USER_REGISTRATIONS_TOTAL
+
+    client, _ = client_with_token
+    before = STARTUPGEN_USER_REGISTRATIONS_TOTAL._value.get()
+
+    fake_col = MagicMock()
+    fake_insert = MagicMock()
+    fake_insert.inserted_id = ObjectId()
+    fake_col.insert_one.return_value = fake_insert
+
+    with (
+        patch("app.api.routes.auth.get_collection", return_value=fake_col),
+        patch("app.api.deps.rate_limit_auth", return_value=None),
+    ):
+        ok_resp = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "new-metric-user@example.com",
+                "password": "StrongPassword123!",
+                "full_name": "Metric Test User",
+            },
+        )
+        assert ok_resp.status_code == 201
+        assert STARTUPGEN_USER_REGISTRATIONS_TOTAL._value.get() == before + 1
+
+        # Duplicate key (409) must NOT increment registration counter
+        fake_col.insert_one.side_effect = DuplicateKeyError("dup")
+        dup_resp = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "new-metric-user@example.com",
+                "password": "StrongPassword123!",
+                "full_name": "Metric Test User",
+            },
+        )
+        assert dup_resp.status_code == 409
+        assert STARTUPGEN_USER_REGISTRATIONS_TOTAL._value.get() == before + 1
+
+    # Ensure email never leaks into metrics output
+    assert "new-metric-user@example.com" not in _get_metric_text()
+
+
+def test_login_updates_last_login_at_best_effort(client_with_token):
+    from bson import ObjectId
+    from app.core.security import hash_password
+
+    client, _ = client_with_token
+    oid = ObjectId()
+    user_doc = {
+        "_id": oid,
+        "email": "active-user@example.com",
+        "full_name": "Active User",
+        "hashed_password": hash_password("StrongPassword123!"),
+        "role": "user",
+        "is_active": True,
+    }
+    fake_col = MagicMock()
+    fake_col.find_one.return_value = user_doc
+    fake_col.update_one.side_effect = RuntimeError("transient write error")
+
+    with (
+        patch("app.api.routes.auth.get_collection", return_value=fake_col),
+        patch("app.api.routes.auth.create_access_token", return_value=("fake.jwt.token", 3600)),
+        patch("app.api.deps.rate_limit_auth", return_value=None),
+    ):
+        resp = client.post(
+            "/api/v1/auth/login",
+            json={"email": "active-user@example.com", "password": "StrongPassword123!"},
+        )
+        assert resp.status_code == 200
+        assert fake_col.update_one.call_count == 1
+        update_args = fake_col.update_one.call_args[0]
+        assert update_args[0] == {"_id": oid}
+        assert "last_login_at" in update_args[1]["$set"]
+
+
+def test_grafana_dashboard_includes_user_monitoring_section():
+    dashboard_path = (
+        Path(__file__).resolve().parents[2] / "monitoring" / "grafana-dashboard.json"
+    )
+    raw = dashboard_path.read_text(encoding="utf-8")
+    data = json.loads(raw)
+    assert data["uid"] == "startupgen-ai-backend"
+    row_titles = [p["title"] for p in data["panels"] if p["type"] == "row"]
+    assert "User Monitoring" in row_titles
+    ids = [p["id"] for p in data["panels"]]
+    assert len(ids) == len(set(ids))
+    for metric_name in (
+        "startupgen_total_users",
+        "startupgen_user_registrations_total",
+        "startupgen_active_users_24h",
+    ):
+        assert metric_name in raw
