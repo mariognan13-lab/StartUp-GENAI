@@ -25,6 +25,12 @@ services:
         value: startupgen_ai
       - key: PYTHON_VERSION
         value: "3.11.7"
+      - key: METRICS_ENABLED
+        value: "true"
+      - key: OTLP_METRICS_ENABLED
+        value: "false"
+      - key: OTLP_EXPORT_INTERVAL_SECONDS
+        value: "60"
       - key: MONGODB_URI
         sync: false
       - key: JWT_SECRET_KEY
@@ -34,4 +40,10 @@ services:
       - key: GROQ_API_KEY
         sync: false
       - key: TAVILY_API_KEY
+        sync: false
+      - key: METRICS_AUTH_TOKEN
+        sync: false
+      - key: OTLP_METRICS_ENDPOINT
+        sync: false
+      - key: GRAFANA_CLOUD_OTLP_AUTH
         sync: false

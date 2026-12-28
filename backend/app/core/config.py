@@ -97,6 +97,14 @@ class Settings(BaseSettings):
     tavily_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
     tavily_search_depth: Literal["basic", "advanced"] = Field(default="basic")
 
+    # Monitoring (Prometheus /metrics + optional Grafana Cloud OTLP push)
+    metrics_enabled: bool = Field(default=True)
+    metrics_auth_token: str = Field(default="")
+    otlp_metrics_enabled: bool = Field(default=False)
+    otlp_metrics_endpoint: str = Field(default="")
+    otlp_export_interval_seconds: int = Field(default=60, ge=10, le=3600)
+    grafana_cloud_otlp_auth: str = Field(default="")
+
     @property
     def cors_origins(self) -> list[str]:
         return [
@@ -131,6 +139,19 @@ class Settings(BaseSettings):
             if origin == "*" or "localhost" in low or "127.0.0.1" in low:
                 raise ValueError(
                     "ALLOWED_ORIGINS must specify exact non-localhost origins in production."
+                )
+        if self.metrics_enabled and self.metrics_auth_token.strip():
+            metrics_token = self.metrics_auth_token.strip()
+            metrics_lower = metrics_token.lower()
+            if (
+                len(metrics_token) < 32
+                or any(
+                    metrics_lower.startswith(m) or metrics_lower == m
+                    for m in _PLACEHOLDER_JWT_MARKERS
+                )
+            ):
+                raise ValueError(
+                    "METRICS_AUTH_TOKEN must be at least 32 non-placeholder characters when configured in production."
                 )
         return self
 

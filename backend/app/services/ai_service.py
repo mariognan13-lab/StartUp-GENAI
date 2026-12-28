@@ -11,6 +11,11 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from app.core.config import get_settings
+from app.core.metrics import (
+    record_ai_rate_limit,
+    record_ai_request,
+    record_ai_retry,
+)
 from app.schemas.analysis import (
     CompetitorAnalysisAIOutput,
     IdeaAnalysisContent,
@@ -306,16 +311,29 @@ class AIService:
         payload: dict[str, Any],
         timeout_seconds: float,
         max_retries: int,
+        provider: str = "unknown",
+        model_id: str = "unknown",
+        operation: str = "structured_json",
     ) -> dict[str, Any]:
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
+
+        resolved_model = str(payload.get("model") or model_id or "unknown")
+        start = time.perf_counter()
 
         with httpx.Client(timeout=timeout_seconds) as client:
             for attempt in range(max_retries + 1):
                 try:
                     response = client.post(url, headers=headers, json=payload)
                 except httpx.TimeoutException as exc:
+                    record_ai_request(
+                        provider=provider,
+                        model=resolved_model,
+                        operation=operation,
+                        outcome="timeout",
+                        duration_seconds=time.perf_counter() - start,
+                    )
                     logger.warning(
                         "AI provider request timed out (error_type=%s).",
                         type(exc).__name__,
@@ -324,6 +342,13 @@ class AIService:
                         "AI provider request timed out."
                     ) from exc
                 except httpx.HTTPError as exc:
+                    record_ai_request(
+                        provider=provider,
+                        model=resolved_model,
+                        operation=operation,
+                        outcome="upstream_error",
+                        duration_seconds=time.perf_counter() - start,
+                    )
                     logger.warning(
                         "AI provider transport error (error_type=%s).",
                         type(exc).__name__,
@@ -334,6 +359,13 @@ class AIService:
 
                 status_code = response.status_code
                 if status_code in (401, 403):
+                    record_ai_request(
+                        provider=provider,
+                        model=resolved_model,
+                        operation=operation,
+                        outcome="auth_error",
+                        duration_seconds=time.perf_counter() - start,
+                    )
                     logger.warning(
                         "AI provider rejected authentication (status=%d).",
                         status_code,
@@ -343,6 +375,13 @@ class AIService:
                     )
 
                 if status_code == 402:
+                    record_ai_request(
+                        provider=provider,
+                        model=resolved_model,
+                        operation=operation,
+                        outcome="billing_error",
+                        duration_seconds=time.perf_counter() - start,
+                    )
                     logger.warning(
                         "AI provider requires billing or credits (status=402)."
                     )
@@ -350,8 +389,20 @@ class AIService:
                         "AI provider credits exhausted or billing required."
                     )
 
+                if status_code == 429:
+                    record_ai_rate_limit(
+                        provider=provider,
+                        model=resolved_model,
+                        operation=operation,
+                    )
+
                 if status_code in _TRANSIENT_STATUS_CODES:
                     if attempt < max_retries:
+                        record_ai_retry(
+                            provider=provider,
+                            model=resolved_model,
+                            status_code=status_code,
+                        )
                         fallback_delay = min(0.5 * (2**attempt), 2.0)
                         headers_obj = getattr(response, "headers", None)
                         retry_after = (
@@ -376,14 +427,35 @@ class AIService:
                         time.sleep(delay)
                         continue
                     if status_code == 429:
+                        record_ai_request(
+                            provider=provider,
+                            model=resolved_model,
+                            operation=operation,
+                            outcome="rate_limit",
+                            duration_seconds=time.perf_counter() - start,
+                        )
                         raise AIRateLimitError(
                             "AI provider rate limit exceeded. Please try again shortly."
                         )
+                    record_ai_request(
+                        provider=provider,
+                        model=resolved_model,
+                        operation=operation,
+                        outcome="upstream_error",
+                        duration_seconds=time.perf_counter() - start,
+                    )
                     raise AIUpstreamError(
                         "AI provider is temporarily unavailable."
                     )
 
                 if status_code >= 400:
+                    record_ai_request(
+                        provider=provider,
+                        model=resolved_model,
+                        operation=operation,
+                        outcome="upstream_error",
+                        duration_seconds=time.perf_counter() - start,
+                    )
                     logger.warning(
                         "AI provider returned error status %d.",
                         status_code,
@@ -393,16 +465,44 @@ class AIService:
                 try:
                     data = response.json()
                 except ValueError as exc:
+                    record_ai_request(
+                        provider=provider,
+                        model=resolved_model,
+                        operation=operation,
+                        outcome="malformed_response",
+                        duration_seconds=time.perf_counter() - start,
+                    )
                     raise AIMalformedResponseError(
                         "AI provider returned invalid JSON envelope."
                     ) from exc
 
                 if not isinstance(data, dict):
+                    record_ai_request(
+                        provider=provider,
+                        model=resolved_model,
+                        operation=operation,
+                        outcome="malformed_response",
+                        duration_seconds=time.perf_counter() - start,
+                    )
                     raise AIMalformedResponseError(
                         "AI provider returned an unexpected response format."
                     )
+                record_ai_request(
+                    provider=provider,
+                    model=resolved_model,
+                    operation=operation,
+                    outcome="success",
+                    duration_seconds=time.perf_counter() - start,
+                )
                 return data
 
+        record_ai_request(
+            provider=provider,
+            model=resolved_model,
+            operation=operation,
+            outcome="upstream_error",
+            duration_seconds=time.perf_counter() - start,
+        )
         raise AIUpstreamError("AI provider request failed.")
 
     def _extract_message_text(self, envelope: dict[str, Any]) -> str:
@@ -434,6 +534,7 @@ class AIService:
         temperature: float = 0.3,
         max_tokens: int | None = None,
         reasoning_effort: str | None = None,
+        operation: str = "structured_json",
     ) -> tuple[T, str]:
         """Generate and validate structured JSON output against a Pydantic schema."""
         (
@@ -470,6 +571,9 @@ class AIService:
             payload=payload,
             timeout_seconds=timeout_seconds,
             max_retries=max_retries,
+            provider=provider,
+            model_id=model_id,
+            operation=operation,
         )
         raw_text = self._extract_message_text(envelope)
         parsed_dict = extract_json_object(raw_text)
@@ -493,6 +597,7 @@ class AIService:
         messages: list[dict[str, str]],
         temperature: float = 0.4,
         max_tokens: int | None = None,
+        operation: str = "chat_reply",
     ) -> tuple[str, str]:
         """Generate a plain-text chat completion from ordered role/content messages."""
         if not messages:
@@ -537,6 +642,9 @@ class AIService:
             payload=payload,
             timeout_seconds=timeout_seconds,
             max_retries=max_retries,
+            provider=get_settings().ai_provider.strip().lower(),
+            model_id=model_id,
+            operation=operation,
         )
         raw_text = self._extract_message_text(envelope)
         cleaned = _THINK_BLOCK_RE.sub("", raw_text).strip()
@@ -557,6 +665,7 @@ def generate_idea_analysis(
         system_prompt=system_prompt,
         user_prompt=user_prompt,
         schema=IdeaAnalysisContent,
+        operation="idea_analysis",
     )
 
 
@@ -569,6 +678,7 @@ def generate_idea_validation(
         system_prompt=system_prompt,
         user_prompt=user_prompt,
         schema=IdeaValidationContent,
+        operation="idea_validation",
     )
 
 
@@ -687,6 +797,7 @@ def generate_swot_analysis(
         system_prompt=system_prompt,
         user_prompt=user_prompt,
         schema=SwotAnalysisContent,
+        operation="swot_analysis",
     )
 
 
@@ -702,6 +813,7 @@ def generate_market_research(
         schema=MarketResearchAIOutput,
         max_tokens=3200,
         reasoning_effort="low",
+        operation="market_research",
     )
 
 
@@ -717,6 +829,7 @@ def generate_competitor_analysis(
         schema=CompetitorAnalysisAIOutput,
         max_tokens=3200,
         reasoning_effort="low",
+        operation="competitor_analysis",
     )
 
 
@@ -759,6 +872,7 @@ def generate_business_model_canvas(
         user_prompt=user_prompt,
         schema=BusinessModelCanvasContent,
         max_tokens=1800,
+        operation="business_model_canvas",
     )
 
 
@@ -816,6 +930,7 @@ def generate_financial_insights(
         user_prompt=user_prompt,
         schema=FinancialInsights,
         max_tokens=1200,
+        operation="financial_insights",
     )
 
 
@@ -897,6 +1012,7 @@ def generate_business_plan(
         user_prompt=user_prompt,
         schema=BusinessPlanAIOutput,
         max_tokens=3000,
+        operation="business_plan",
     )
 
 
@@ -969,6 +1085,7 @@ def generate_mentor_reply(
     return ai_service.generate_chat_reply(
         messages=messages,
         max_tokens=max_tokens,
+        operation="mentor_reply",
     )
 
 
@@ -1059,6 +1176,7 @@ def generate_pitch_deck(
         schema=schema,
         max_tokens=max_tokens,
         reasoning_effort="low",
+        operation="pitch_deck",
     )
 
 
@@ -1118,6 +1236,7 @@ def generate_enriched_competitors(
         schema=schema,
         max_tokens=max_tokens,
         reasoning_effort="low",
+        operation="enriched_competitors",
     )
 
 
@@ -1172,4 +1291,5 @@ def generate_project_comparison_synthesis(
         user_prompt=user_prompt,
         schema=schema,
         max_tokens=max_tokens,
+        operation="project_comparison_synthesis",
     )

@@ -1,8 +1,10 @@
 import logging
+import secrets
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, status
+from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -22,6 +24,16 @@ from app.api.routes.pitch_deck import router as pitch_deck_router
 from app.api.routes.projects import router as projects_router
 from app.api.routes.reports import router as reports_router
 from app.core.config import get_settings
+from app.core.metrics import (
+    dec_http_in_flight,
+    inc_http_in_flight,
+    record_http_exception,
+    record_http_request,
+    render_prometheus_metrics,
+    set_mongodb_connected,
+    start_otlp_exporter,
+    stop_otlp_exporter,
+)
 from app.database.mongodb import mongodb
 
 logger = logging.getLogger("startupgen.app")
@@ -51,15 +63,38 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         connect_timeout_ms=settings.mongodb_connect_timeout_ms,
         socket_timeout_ms=settings.mongodb_socket_timeout_ms,
     )
+    set_mongodb_connected(connected)
     if connected:
         logger.info("Application started with MongoDB connected.")
     else:
         logger.warning(
             "Application started in degraded mode (MongoDB unavailable)."
         )
+
+    if (
+        settings.environment == "production"
+        and settings.metrics_enabled
+        and not settings.metrics_auth_token.strip()
+    ):
+        logger.warning(
+            "METRICS_AUTH_TOKEN is not set in production; /metrics will fail closed (401)."
+        )
+
+    if settings.metrics_enabled and settings.otlp_metrics_enabled:
+        start_otlp_exporter(
+            enabled=settings.otlp_metrics_enabled,
+            endpoint=settings.otlp_metrics_endpoint,
+            auth_header_value=settings.grafana_cloud_otlp_auth,
+            export_interval_seconds=settings.otlp_export_interval_seconds,
+            service_name="startupgen-ai-backend",
+            service_version=settings.app_version,
+            environment=settings.environment,
+        )
+
     try:
         yield
     finally:
+        stop_otlp_exporter()
         mongodb.close()
         logger.info("Application shutdown complete.")
 
@@ -92,6 +127,73 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @application.middleware("http")
+    async def prometheus_http_middleware(request: Request, call_next):
+        current_settings = get_settings()
+        if not current_settings.metrics_enabled or request.url.path == "/metrics":
+            return await call_next(request)
+
+        method = request.method
+        start = time.perf_counter()
+        inc_http_in_flight(method)
+        status_code = 500
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            return response
+        except Exception as exc:
+            route_obj = request.scope.get("route")
+            route_path = getattr(route_obj, "path", None)
+            record_http_exception(
+                method=method,
+                route=route_path or "unmatched",
+                exc=exc,
+            )
+            raise
+        finally:
+            route_obj = request.scope.get("route")
+            route_path = getattr(route_obj, "path", None)
+            record_http_request(
+                method=method,
+                route=route_path or "unmatched",
+                status_code=status_code,
+                duration_seconds=time.perf_counter() - start,
+            )
+            dec_http_in_flight(method)
+
+    @application.get("/metrics", include_in_schema=False)
+    def prometheus_metrics(request: Request) -> Response:
+        current_settings = get_settings()
+        if not current_settings.metrics_enabled:
+            return Response(status_code=status.HTTP_404_NOT_FOUND)
+
+        configured_token = current_settings.metrics_auth_token.strip()
+        if current_settings.environment == "production" and not configured_token:
+            return JSONResponse(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                content={"detail": "Metrics authentication is required."},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+        if configured_token:
+            auth_header = request.headers.get("authorization", "")
+            scheme, _, provided_token = auth_header.partition(" ")
+            if scheme.lower() != "bearer" or not provided_token:
+                return JSONResponse(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    content={"detail": "Unauthorized."},
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            if not secrets.compare_digest(provided_token.strip(), configured_token):
+                return JSONResponse(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    content={"detail": "Unauthorized."},
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+
+        payload, content_type = render_prometheus_metrics()
+        return Response(content=payload, media_type=content_type)
 
     @application.get(
         "/health",

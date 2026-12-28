@@ -8,6 +8,10 @@ from pymongo.database import Database
 from pymongo.errors import ConfigurationError, PyMongoError
 
 from app.core.config import get_settings
+from app.core.metrics import (
+    register_mongo_metrics_listener,
+    set_mongodb_connected,
+)
 
 logger = logging.getLogger("startupgen.database")
 
@@ -139,6 +143,7 @@ class MongoDBManager:
             )
             self._connected = False
             self._indexes_ensured = False
+            set_mongodb_connected(False)
             return False
 
         if not resolved_db_name:
@@ -147,10 +152,12 @@ class MongoDBManager:
             )
             self._connected = False
             self._indexes_ensured = False
+            set_mongodb_connected(False)
             return False
 
         if self._client is None:
             try:
+                register_mongo_metrics_listener()
                 self._client = MongoClient(
                     resolved_uri,
                     serverSelectionTimeoutMS=(
@@ -199,12 +206,14 @@ class MongoDBManager:
         """
         if self._client is None:
             self._connected = False
+            set_mongodb_connected(False)
             return False
 
         try:
             self._client.admin.command("ping")
         except (PyMongoError, OSError) as exc:
             self._connected = False
+            set_mongodb_connected(False)
             logger.warning(
                 "MongoDB ping failed (error_type=%s).",
                 type(exc).__name__,
@@ -212,6 +221,7 @@ class MongoDBManager:
             return False
 
         self._connected = True
+        set_mongodb_connected(True)
         if self._database is not None and not self._indexes_ensured:
             try:
                 self.ensure_indexes()
@@ -296,6 +306,7 @@ class MongoDBManager:
         self._database_name = None
         self._connected = False
         self._indexes_ensured = False
+        set_mongodb_connected(False)
 
 
 mongodb = MongoDBManager()
