@@ -5,6 +5,7 @@ from typing import Any
 import httpx
 
 from app.core.config import get_settings
+from app.core.metrics import post_with_metrics
 from app.schemas.analysis import SourceReference
 from app.schemas.project import ProjectResponse
 
@@ -152,10 +153,12 @@ class TavilyResearchService:
 
         try:
             with httpx.Client(timeout=timeout_seconds) as client:
-                response = client.post(
-                    f"{base_url}/search",
+                response = post_with_metrics(
+                    client, f"{base_url}/search",
+                    destination="tavily",
+                    operation="search",
                     headers=headers,
-                    json=payload,
+                    payload=payload,
                 )
         except httpx.TimeoutException as exc:
             logger.warning(

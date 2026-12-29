@@ -140,25 +140,33 @@ def create_app() -> FastAPI:
         start = time.perf_counter()
         inc_http_in_flight(method)
         status_code = 500
+        failure = None
         try:
             response = await call_next(request)
             status_code = response.status_code
             return response
         except Exception as exc:
-            route_obj = request.scope.get("route")
-            route_path = getattr(route_obj, "path", None)
-            record_http_exception(
-                method=method,
-                route=route_path or "unmatched",
-                exc=exc,
-            )
+            failure = exc
             raise
         finally:
             route_obj = request.scope.get("route")
             route_path = getattr(route_obj, "path", None)
+            tags = getattr(route_obj, "tags", None)
+            component = tags[0] if tags else "Other"
+            if method == "OPTIONS" and "access-control-request-method" in request.headers:
+                component = "Preflight"
+            if failure is not None:
+                record_http_exception(
+                    method=method,
+                    route=route_path or "unmatched",
+                    component=component,
+                    exc=failure,
+                )
             record_http_request(
                 method=method,
                 route=route_path or "unmatched",
+                component=component,
+                page=request.headers.get("x-startupgen-page"),
                 status_code=status_code,
                 duration_seconds=time.perf_counter() - start,
             )

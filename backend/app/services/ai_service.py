@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.core.config import get_settings
 from app.core.metrics import (
+    post_with_metrics,
     record_ai_rate_limit,
     record_ai_request,
     record_ai_retry,
@@ -325,7 +326,10 @@ class AIService:
         with httpx.Client(timeout=timeout_seconds) as client:
             for attempt in range(max_retries + 1):
                 try:
-                    response = client.post(url, headers=headers, json=payload)
+                    response = post_with_metrics(
+                        client, url, destination=provider, operation=operation,
+                        headers=headers, payload=payload,
+                    )
                 except httpx.TimeoutException as exc:
                     record_ai_request(
                         provider=provider,

@@ -404,8 +404,6 @@ def test_user_dashboard_custom_recent_limit_keeps_quick_access_capped() -> None:
 def test_admin_dashboard_stats_trends_activity_and_privacy() -> None:
     settings = _test_settings()
     now = datetime.now(UTC)
-    day_today = now.strftime("%Y-%m-%d")
-    day_2_ago = (now - timedelta(days=2)).strftime("%Y-%m-%d")
 
     admin = _make_user(
         email="admin@example.com",
@@ -489,18 +487,10 @@ def test_admin_dashboard_stats_trends_activity_and_privacy() -> None:
         "validated": 1,
     }
 
-    expected_dates = sorted(
-        {
-            d: sum(
-                1
-                for u in (admin, user_recent)
-                if _to_utc(u["created_at"]).strftime("%Y-%m-%d") == d
-            )
-            for d in (day_2_ago, day_today)
-        }.items()
-    )
+    # Two hours ago can fall on the previous UTC date.
     assert body["registration_stats"] == [
-        {"date": d, "count": c} for d, c in expected_dates
+        {"date": (now - timedelta(days=2)).date().isoformat(), "count": 1},
+        {"date": (now - timedelta(hours=2)).date().isoformat(), "count": 1},
     ]
 
     assert len(body["recent_activity"]) == 4

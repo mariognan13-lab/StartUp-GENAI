@@ -199,6 +199,41 @@ def test_dynamic_route_ids_not_exposed_in_labels(client_with_token):
     assert 'route="unmatched"' in resp.text
 
 
+def test_component_and_page_metrics_are_bounded(client_with_token):
+    client, _ = client_with_token
+    for page in ("reports", "untrusted-page-1234"):
+        client.get("/api/v1/projects/private-id", headers={"X-StartupGen-Page": page})
+    client.options("/api/v1/projects", headers={
+        "Origin": "http://localhost:5173",
+        "Access-Control-Request-Method": "GET",
+        "Access-Control-Request-Headers": "x-startupgen-page",
+        "X-StartupGen-Page": "reports",
+    })
+    text = _get_metric_text()
+    assert 'http_requests_total{component="Projects",method="GET",route="/api/v1/projects/{project_id}"' in text
+    assert 'startupgen_page_requests_total{component="Projects",page="reports"}' in text
+    assert 'startupgen_page_requests_total{component="Projects",page="other"}' in text
+    assert 'http_requests_total{component="Preflight"' in text
+    assert 'startupgen_page_requests_total{component="Preflight"' not in text
+    assert "untrusted-page-1234" not in text and "private-id" not in text
+
+
+def test_provider_transport_error_preserves_exception_and_omits_inputs():
+    from app.core.metrics import post_with_metrics
+
+    client = MagicMock()
+    client.post.side_effect = httpx.ConnectError("sensitive failure")
+    with pytest.raises(httpx.ConnectError):
+        post_with_metrics(
+            client, "https://private-host.invalid", destination="tavily",
+            operation="search", headers={"Authorization": "sensitive token"},
+            payload={"query": "sensitive query"},
+        )
+    text = _get_metric_text()
+    assert 'startupgen_outbound_requests_total{component="Research",destination="tavily",operation="search",status="transport_error"}' in text
+    assert "sensitive" not in text and "private-host" not in text
+
+
 def test_in_flight_gauge_inc_and_dec():
     before = HTTP_REQUESTS_IN_FLIGHT.labels(method="PATCH")._value.get()
     inc_http_in_flight("PATCH")
@@ -250,6 +285,9 @@ def test_mongodb_listener_records_success_and_failure_without_payload():
 
 def test_ai_metrics_success_timeout_rate_limit_and_upstream():
     svc = AIService()
+    from app.core.metrics import OUTBOUND_REQUESTS
+    attempts = OUTBOUND_REQUESTS.labels("AI", "groq", "pitch_deck", "429")
+    before = attempts._value.get()
 
     # Success
     ok_resp = MagicMock()
@@ -321,6 +359,8 @@ def test_ai_metrics_success_timeout_rate_limit_and_upstream():
     assert 'ai_requests_total{model="openai/gpt-oss-20b",operation="business_plan",outcome="upstream_error",provider="groq"}' in text
     assert 'ai_rate_limit_errors_total{model="openai/gpt-oss-20b",operation="pitch_deck",provider="groq"}' in text
     assert 'ai_retries_total{model="openai/gpt-oss-20b",provider="groq",status_code="429"}' in text
+    assert attempts._value.get() == before + 2
+    assert 'startupgen_outbound_requests_total{component="AI",destination="groq",operation="swot_analysis",status="timeout"}' in text
     # Zero secret/prompt leakage
     assert "gsk_super_secret_do_not_leak" not in text
     assert "private prompt" not in text
@@ -393,7 +433,14 @@ def test_grafana_dashboard_json_is_valid():
     assert data["title"]
     assert isinstance(data.get("__inputs"), list) and data["__inputs"][0]["pluginId"] == "prometheus"
     assert isinstance(data["panels"], list) and len(data["panels"]) >= 14
+    for panel in data["panels"]:
+        for target in panel.get("targets", []):
+            assert 'job="startupgen-ai-backend"' in target["expr"]
+            assert 'deployment_environment="$environment"' in target["expr"]
     for metric_name in (
+        "startupgen_outbound_requests_total",
+        "startupgen_outbound_duration_seconds_bucket",
+        "startupgen_page_requests_total",
         "mongodb_connected",
         "http_requests_in_flight",
         "http_requests_total",

@@ -28,7 +28,7 @@ services:
       - key: METRICS_ENABLED
         value: "true"
       - key: OTLP_METRICS_ENABLED
-        value: "false"
+        value: "true"
       - key: OTLP_EXPORT_INTERVAL_SECONDS
         value: "60"
       - key: MONGODB_URI
@@ -42,8 +42,8 @@ services:
       - key: TAVILY_API_KEY
         sync: false
       - key: METRICS_AUTH_TOKEN
-        sync: false
+        generateValue: true
       - key: OTLP_METRICS_ENDPOINT
-        sync: false
+        value: https://otlp-gateway-prod-ap-south-1.grafana.net/otlp/v1/metrics
       - key: GRAFANA_CLOUD_OTLP_AUTH
         sync: false

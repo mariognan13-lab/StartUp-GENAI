@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
     CollectorRegistry,
@@ -42,6 +43,13 @@ logger = logging.getLogger("startupgen.metrics")
 ALLOWED_HTTP_METHODS: frozenset[str] = frozenset(
     {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 )
+
+ALLOWED_PAGES = frozenset({
+    "landing", "login", "register", "dashboard", "projects", "mentor", "comparisons",
+    "admin", "overview", "idea-analysis", "idea-validation", "market-research",
+    "competitor-analysis", "swot-analysis", "canvas", "financial-planning",
+    "business-plan", "pitch-deck", "milestones", "reports", "other",
+})
 
 ALLOWED_EXCEPTION_TYPES: frozenset[str] = frozenset(
     {
@@ -183,13 +191,13 @@ GCCollector(registry=METRICS_REGISTRY)
 HTTP_REQUESTS_TOTAL = Counter(
     "http_requests",
     "Total number of HTTP requests handled.",
-    labelnames=("method", "route", "status"),
+    labelnames=("method", "route", "component", "status"),
     registry=METRICS_REGISTRY,
 )
 HTTP_REQUEST_DURATION_SECONDS = Histogram(
     "http_request_duration_seconds",
     "HTTP request duration in seconds.",
-    labelnames=("method", "route"),
+    labelnames=("method", "route", "component"),
     buckets=_HTTP_DURATION_BUCKETS,
     registry=METRICS_REGISTRY,
 )
@@ -202,7 +210,28 @@ HTTP_REQUESTS_IN_FLIGHT = Gauge(
 HTTP_EXCEPTIONS_TOTAL = Counter(
     "http_exceptions",
     "Total number of unhandled exceptions during HTTP request processing.",
-    labelnames=("method", "route", "exception_type"),
+    labelnames=("method", "route", "component", "exception_type"),
+    registry=METRICS_REGISTRY,
+)
+
+# Keep the user-supplied page dimension off the per-route histogram.
+PAGE_REQUESTS = Counter(
+    "startupgen_page_requests",
+    "Requests by reported frontend page and destination API component.",
+    labelnames=("page", "component"),
+    registry=METRICS_REGISTRY,
+)
+OUTBOUND_REQUESTS = Counter(
+    "startupgen_outbound_requests",
+    "Outbound HTTP attempts, including retries and transport failures.",
+    labelnames=("component", "destination", "operation", "status"),
+    registry=METRICS_REGISTRY,
+)
+OUTBOUND_DURATION = Histogram(
+    "startupgen_outbound_duration_seconds",
+    "Duration of each outbound HTTP attempt.",
+    labelnames=("component", "destination"),
+    buckets=_AI_DURATION_BUCKETS,
     registry=METRICS_REGISTRY,
 )
 
@@ -396,35 +425,60 @@ def record_http_request(
     route: str,
     status_code: int,
     duration_seconds: float,
+    component: str = "Other",
+    page: str | None = None,
 ) -> None:
     norm_method = normalize_method(method)
     norm_route = normalize_route(route)
     status_label = str(int(status_code))
     dur = max(0.0, float(duration_seconds))
     try:
-        HTTP_REQUESTS_TOTAL.labels(
-            method=norm_method,
-            route=norm_route,
-            status=status_label,
-        ).inc()
-        HTTP_REQUEST_DURATION_SECONDS.labels(
-            method=norm_method,
-            route=norm_route,
-        ).observe(dur)
-        _safe_otel_record(
-            "http_requests_total",
-            "add",
-            1,
-            {"method": norm_method, "route": norm_route, "status": status_label},
-        )
-        _safe_otel_record(
-            "http_request_duration_seconds",
-            "record",
-            dur,
-            {"method": norm_method, "route": norm_route},
-        )
+        labels = {"method": norm_method, "route": norm_route, "component": component}
+        result = {**labels, "status": status_label}
+        HTTP_REQUESTS_TOTAL.labels(**result).inc()
+        HTTP_REQUEST_DURATION_SECONDS.labels(**labels).observe(dur)
+        _safe_otel_record("http_requests_total", "add", 1, result)
+        _safe_otel_record("http_request_duration_seconds", "record", dur, labels)
+        if page and component != "Preflight":
+            source = {"page": page if page in ALLOWED_PAGES else "other", "component": component}
+            PAGE_REQUESTS.labels(**source).inc()
+            _safe_otel_record("startupgen_page_requests_total", "add", 1, source)
     except Exception:
         pass
+
+
+def post_with_metrics(
+    client: httpx.Client, url: str, *, destination: str, operation: str,
+    headers: dict[str, str], payload: dict[str, Any],
+) -> httpx.Response:
+    """Count each provider attempt without putting request data in telemetry."""
+    research = destination == "tavily"
+    labels = {
+        "component": "Research" if research else "AI",
+        "destination": "tavily" if research else normalize_ai_provider(destination),
+    }
+    start = time.perf_counter()
+    status = "transport_error"
+    try:
+        response = client.post(url, headers=headers, json=payload)
+        status = str(response.status_code)
+        return response
+    except httpx.TimeoutException:
+        status = "timeout"
+        raise
+    finally:
+        try:
+            duration = time.perf_counter() - start
+            result = {
+                **labels, "status": status,
+                "operation": "search" if research else normalize_ai_operation(operation),
+            }
+            OUTBOUND_REQUESTS.labels(**result).inc()
+            OUTBOUND_DURATION.labels(**labels).observe(duration)
+            _safe_otel_record("startupgen_outbound_requests_total", "add", 1, result)
+            _safe_otel_record("startupgen_outbound_duration_seconds", "record", duration, labels)
+        except Exception:
+            pass
 
 
 def record_http_exception(
@@ -432,6 +486,7 @@ def record_http_exception(
     method: str,
     route: str,
     exc: BaseException,
+    component: str = "Other",
 ) -> None:
     norm_method = normalize_method(method)
     norm_route = normalize_route(route)
@@ -440,6 +495,7 @@ def record_http_exception(
         HTTP_EXCEPTIONS_TOTAL.labels(
             method=norm_method,
             route=norm_route,
+            component=component,
             exception_type=exc_type,
         ).inc()
         _safe_otel_record(
@@ -449,6 +505,7 @@ def record_http_exception(
             {
                 "method": norm_method,
                 "route": norm_route,
+                "component": component,
                 "exception_type": exc_type,
             },
         )
@@ -814,6 +871,11 @@ def _read_process_cpu_seconds() -> float | None:
 
 def _read_process_rss_bytes() -> int | None:
     try:
+        if os.name == "nt":
+            # The Prometheus process collector reads /proc on Linux.
+            import psutil
+
+            return psutil.Process().memory_info().rss
         for sample in METRICS_REGISTRY.collect():
             if sample.name == "process_resident_memory_bytes":
                 for s in sample.samples:
@@ -953,6 +1015,12 @@ def start_otlp_exporter(
             )
             histogram_views = [
                 View(
+                    instrument_name="startupgen_outbound_duration_seconds",
+                    aggregation=ExplicitBucketHistogramAggregation(
+                        boundaries=list(_AI_DURATION_BUCKETS)
+                    ),
+                ),
+                View(
                     instrument_name="http_request_duration_seconds",
                     aggregation=ExplicitBucketHistogramAggregation(
                         boundaries=list(_HTTP_DURATION_BUCKETS)
@@ -985,70 +1053,65 @@ def start_otlp_exporter(
             )
             meter = provider.get_meter("startupgen.backend", service_version)
 
-            # Use unit="1" on instruments whose names already carry Prometheus
-            # unit/type suffixes (_total, _seconds, _bytes) to prevent Mimir's
-            # OTLP translation from appending duplicate suffixes.
+            # Leave gauge units unset. Mimir translates unit="1" to a _ratio suffix.
             _otel_instruments.clear()
+            for name in ("startupgen_page_requests_total", "startupgen_outbound_requests_total"):
+                _otel_instruments[name] = meter.create_counter(name)
+            _otel_instruments["startupgen_outbound_duration_seconds"] = meter.create_histogram(
+                "startupgen_outbound_duration_seconds"
+            )
             _otel_instruments["http_requests_total"] = meter.create_counter(
                 name="http_requests_total",
                 description="Total number of HTTP requests handled.",
-                unit="1",
             )
             _otel_instruments["http_request_duration_seconds"] = (
                 meter.create_histogram(
                     name="http_request_duration_seconds",
                     description="HTTP request duration in seconds.",
-                    unit="1",
                 )
             )
             _otel_instruments["http_exceptions_total"] = meter.create_counter(
                 name="http_exceptions_total",
                 description="Total number of unhandled HTTP exceptions.",
-                unit="1",
             )
             _otel_instruments["mongodb_commands_total"] = meter.create_counter(
                 name="mongodb_commands_total",
                 description="Total number of MongoDB commands observed.",
-                unit="1",
             )
             _otel_instruments["mongodb_command_duration_seconds"] = (
                 meter.create_histogram(
                     name="mongodb_command_duration_seconds",
                     description="MongoDB command duration in seconds.",
-                    unit="1",
                 )
             )
             _otel_instruments["ai_requests_total"] = meter.create_counter(
                 name="ai_requests_total",
                 description="Total number of AI generation requests.",
-                unit="1",
             )
             _otel_instruments["ai_request_duration_seconds"] = (
                 meter.create_histogram(
                     name="ai_request_duration_seconds",
                     description="AI generation request duration in seconds.",
-                    unit="1",
                 )
             )
             _otel_instruments["ai_retries_total"] = meter.create_counter(
                 name="ai_retries_total",
                 description="Total number of AI provider retry attempts.",
-                unit="1",
             )
             _otel_instruments["ai_rate_limit_errors_total"] = (
                 meter.create_counter(
                     name="ai_rate_limit_errors_total",
                     description="Total number of AI HTTP 429 rate-limit responses.",
-                    unit="1",
                 )
             )
             _otel_instruments["startupgen_user_registrations_total"] = (
                 meter.create_counter(
                     name="startupgen_user_registrations_total",
                     description="Total number of successful new user registrations.",
-                    unit="1",
                 )
             )
+            # Give increase() a baseline even before the first registration.
+            _otel_instruments["startupgen_user_registrations_total"].add(0)
 
             def _observe_in_flight(_options: Any) -> Sequence[Any]:
                 with _state_lock:
@@ -1087,37 +1150,31 @@ def start_otlp_exporter(
                 name="http_requests_in_flight",
                 callbacks=[_observe_in_flight],
                 description="Number of HTTP requests currently in flight.",
-                unit="1",
             )
             meter.create_observable_gauge(
                 name="mongodb_connected",
                 callbacks=[_observe_mongo_connected],
                 description="MongoDB connection availability (1=connected, 0=unavailable).",
-                unit="1",
             )
             meter.create_observable_gauge(
                 name="startupgen_total_users",
                 callbacks=[_observe_total_users],
                 description="Total number of registered users.",
-                unit="1",
             )
             meter.create_observable_gauge(
                 name="startupgen_active_users_24h",
                 callbacks=[_observe_active_users_24h],
                 description="Users who logged in or registered within the last 24 hours.",
-                unit="1",
             )
             meter.create_observable_counter(
                 name="process_cpu_seconds_total",
                 callbacks=[_observe_cpu],
                 description="Total user and system CPU time spent in seconds.",
-                unit="1",
             )
             meter.create_observable_gauge(
                 name="process_resident_memory_bytes",
                 callbacks=[_observe_rss],
                 description="Resident memory size in bytes.",
-                unit="1",
             )
 
             _otel_provider = provider
