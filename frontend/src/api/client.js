@@ -1,4 +1,5 @@
 import { resolveApiBaseUrl } from './apiUrl'
+import { requestPage } from './requestPage'
 
 const API_BASE_URL = resolveApiBaseUrl(import.meta.env.VITE_API_BASE_URL, {
   isProd: import.meta.env.PROD,
@@ -57,6 +58,7 @@ export async function apiRequest(path, options = {}) {
   const requestHeaders = {
     Accept: 'application/json',
     ...headers,
+    'X-StartupGen-Page': requestPage(window.location.pathname),
   }
 
   if (body !== undefined) {
@@ -103,7 +105,7 @@ export async function apiRequest(path, options = {}) {
 }
 
 export async function downloadFile(path, fallbackFilename) {
-  const headers = {}
+  const headers = { 'X-StartupGen-Page': requestPage(window.location.pathname) }
   const token = getStoredToken()
   if (token) {
     headers.Authorization = `Bearer ${token}`
