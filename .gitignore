@@ -1,0 +1,4 @@
+# Keep local Word documents out of version control.
+*.[dD][oO][cC]
+*.[dD][oO][cC][xX]
+*.[dD][oO][cC][mM]
